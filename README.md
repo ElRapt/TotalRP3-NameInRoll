@@ -21,3 +21,14 @@ If you'd like to contribute, report issues, or suggest improvements, feel free t
 ## License
 
 This project is provided as-is under the [MIT License](https://opensource.org/licenses/MIT).
+
+## Development and packaging
+
+Run the chat-filter regression tests with Lua 5.1:
+
+    lua5.1 tests/roll_filter.lua
+
+Build an installable ZIP under `dist/` with `bash scripts/package.sh`.
+GitHub Actions runs the same tests and uploads the ZIP on pull requests, pushes
+to main, manual runs and version tags such as `v0.1.4`. A version tag must match the
+version declared in the TOC. Publishing to CurseForge is a separate manual step.
