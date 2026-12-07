@@ -17,6 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
       - name: Install Lua 5.1
         run: sudo apt-get update && sudo apt-get install -y lua5.1
       - name: Check Lua syntax
@@ -25,8 +26,55 @@ jobs:
         run: lua5.1 tests/roll_filter.lua
       - name: Build and verify ZIP
         run: bash scripts/package.sh
+      - name: Validate CurseForge metadata (no upload)
+        run: |
+          shopt -s nullglob
+          packages=(dist/*.zip)
+          [[ ${#packages[@]} -eq 1 ]]
+          python3 scripts/curseforge_metadata.py "${packages[0]}" > "$RUNNER_TEMP/curseforge-metadata.json"
       - uses: actions/upload-artifact@v4
         with:
           name: TotalRP3-NameInRoll
           path: dist/*.zip
           if-no-files-found: error
+
+      - name: Submit version tag to CurseForge
+        if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && github.repository == 'ElRapt/TotalRP3-NameInRoll'
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: |
+          if [[ -z "$CURSEFORGE_API_TOKEN" ]]; then
+            echo "::warning::CurseForge upload skipped: add CURSEFORGE_API_TOKEN in repository Actions secrets. The ZIP is available as an artifact."
+            exit 0
+          fi
+          if [[ "$GITHUB_RUN_ATTEMPT" != "1" ]]; then
+            echo "::warning::CurseForge upload skipped on a rerun to avoid duplicate submissions. Check the author dashboard before manually uploading."
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::Release tags must point to a commit on main."
+            exit 1
+          fi
+          shopt -s nullglob
+          packages=(dist/*.zip)
+          [[ ${#packages[@]} -eq 1 ]]
+          result="$RUNNER_TEMP/curseforge-response.json"
+          # Do not retry a POST: a timed-out request may already have created a file.
+          if ! status="$(printf 'X-Api-Token: %s\n' "$CURSEFORGE_API_TOKEN" | curl --silent --show-error \
+            --connect-timeout 15 --max-time 120 \
+            --header @- --output "$result" --write-out '%{http_code}' \
+            --form "metadata=<$RUNNER_TEMP/curseforge-metadata.json" \
+            --form "file=@${packages[0]};type=application/zip" \
+            https://wow.curseforge.com/api/projects/1292114/upload-file)"; then
+            echo "::error::CurseForge request failed; check the author dashboard before attempting an upload."
+            exit 1
+          fi
+          if [[ ! "$status" =~ ^2[0-9][0-9]$ ]]; then
+            echo "::error::CurseForge rejected the upload (HTTP $status). Check the author dashboard before retrying."
+            exit 1
+          fi
+          if ! id="$(jq -er '.id | select(type == "number" and . > 0 and . == floor)' "$result")"; then
+            echo "::error::CurseForge did not return a file ID; check the author dashboard before attempting an upload."
+            exit 1
+          fi
+          printf 'CurseForge accepted file %s for processing.\n' "$id" >> "$GITHUB_STEP_SUMMARY"

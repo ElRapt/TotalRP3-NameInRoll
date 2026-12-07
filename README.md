@@ -31,4 +31,26 @@ Run the chat-filter regression tests with Lua 5.1:
 Build an installable ZIP under `dist/` with `bash scripts/package.sh`.
 GitHub Actions runs the same tests and uploads the ZIP on pull requests, pushes
 to main, manual runs and version tags such as `v0.1.4`. A version tag must match the
-version declared in the TOC. Publishing to CurseForge is a separate manual step.
+version declared in the TOC.
+
+## Publishing to CurseForge
+
+1. Generate a [CurseForge Authors upload token](https://support.curseforge.com/support/solutions/articles/9000197321)
+   with access to Name in Roll (project `1292114`). Save it directly as
+   `CURSEFORGE_API_TOKEN` under **Settings → Secrets and variables → Actions**
+   in this repository. Do not commit the token.
+2. Update the TOC version, merge to `main`, then create and push a new matching
+   `vX.Y.Z` tag. Use an annotated tag to supply the CurseForge changelog:
+
+       git tag -a v0.1.4 -m "Fix roll routing across chat tabs."
+       git push origin refs/tags/v0.1.4
+
+The tag build runs the regular tests, packages the ZIP, and submits that exact
+file to CurseForge with the Retail version from the TOC and Total RP 3 as a
+required dependency. A successful upload is a submission, not confirmation that
+CurseForge review is complete. Pull requests, branch pushes and manual runs
+never publish. Existing-tag updates do not publish either. Without the secret the tag run still produces a ZIP but skips
+publishing. An Actions rerun also skips publishing to avoid duplicates. If a
+submission fails or times out, check CurseForge Authors before uploading the
+artifact manually; do not delete and recreate a tag to retry.
+
