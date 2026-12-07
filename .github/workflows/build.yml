@@ -1,0 +1,32 @@
+name: Test and package
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Lua 5.1
+        run: sudo apt-get update && sudo apt-get install -y lua5.1
+      - name: Check Lua syntax
+        run: luac5.1 -p TotalRP3-NameInRoll.lua && luac5.1 -p tests/roll_filter.lua
+      - name: Run roll routing regression tests
+        run: lua5.1 tests/roll_filter.lua
+      - name: Build and verify ZIP
+        run: bash scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TotalRP3-NameInRoll
+          path: dist/*.zip
+          if-no-files-found: error
