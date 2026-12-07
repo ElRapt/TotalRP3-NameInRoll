@@ -49,7 +49,7 @@ The tag build runs the regular tests, packages the ZIP, and submits that exact
 file to CurseForge with the Retail version from the TOC and Total RP 3 as a
 required dependency. A successful upload is a submission, not confirmation that
 CurseForge review is complete. Pull requests, branch pushes and manual runs
-never publish. Without the secret the tag run still produces a ZIP but skips
+never publish. Existing-tag updates do not publish either. Without the secret the tag run still produces a ZIP but skips
 publishing. An Actions rerun also skips publishing to avoid duplicates. If a
 submission fails or times out, check CurseForge Authors before uploading the
 artifact manually; do not delete and recreate a tag to retry.

@@ -39,7 +39,7 @@ jobs:
           if-no-files-found: error
 
       - name: Submit version tag to CurseForge
-        if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'ElRapt/TotalRP3-NameInRoll'
+        if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && github.repository == 'ElRapt/TotalRP3-NameInRoll'
         env:
           CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
         run: |
