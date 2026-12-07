@@ -42,10 +42,14 @@ local function setup(opts)
     DEFAULT_CHAT_FRAME = {
         AddMessage = function() error("Must not bypass native chat routing") end,
     }
-    ChatFrame_AddMessageEventFilter = function(event, callback)
-        assert(event == "CHAT_MSG_SYSTEM" and not filter)
-        filter = callback
-    end
+    -- Retail can disable the deprecated global alias; only expose the current API.
+    ChatFrame_AddMessageEventFilter = nil
+    ChatFrameUtil = {
+        AddMessageEventFilter = function(event, callback)
+            assert(event == "CHAT_MSG_SYSTEM" and not filter)
+            filter = callback
+        end,
+    }
     assert(loadfile(addon))()
     assert(filter)
     return function(tab, message, ...)

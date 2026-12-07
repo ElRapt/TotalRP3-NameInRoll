@@ -137,4 +137,4 @@ local function RollFilter(_, _, msg, ...)
     return false, msg:sub(1, first - 1) .. display .. msg:sub(after), ...
 end
 
-ChatFrame_AddMessageEventFilter("CHAT_MSG_SYSTEM", RollFilter)
+ChatFrameUtil.AddMessageEventFilter("CHAT_MSG_SYSTEM", RollFilter)
