@@ -58,19 +58,51 @@ jobs:
           shopt -s nullglob
           packages=(dist/*.zip)
           [[ ${#packages[@]} -eq 1 ]]
+          metadata="$RUNNER_TEMP/curseforge-metadata.json"
+          versions="$RUNNER_TEMP/curseforge-wow-versions.json"
+          upload_metadata="$RUNNER_TEMP/curseforge-upload-metadata.json"
+          game_version="$(jq -er '.gameVersionNames[0] | select(type == "string" and test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "$metadata")"
+          # Resolve the exact packaged Retail version; never silently upload for an older patch.
+          if ! printf 'X-Api-Token: %s\n' "$CURSEFORGE_API_TOKEN" | curl --silent --show-error --fail \
+            --connect-timeout 15 --max-time 30 --header @- --output "$versions" \
+            https://wow.curseforge.com/api/game/wow/versions; then
+            echo "::error::Could not fetch the CurseForge WoW version catalog. No file was submitted."
+            exit 1
+          fi
+          if ! game_version_id="$(jq -er --arg version "$game_version" '
+            [.[] | select(.name == $version and .gameVersionTypeID == 517) | .id
+             | select(type == "number" and . > 0 and . == floor)]
+            | unique | select(length == 1) | .[0]
+          ' "$versions")"; then
+            echo "::error::No unique CurseForge Retail version ID for $game_version. No file was submitted."
+            exit 1
+          fi
+          jq --argjson version_id "$game_version_id" \
+            'del(.gameVersionNames) | .gameVersions = [$version_id]' "$metadata" > "$upload_metadata"
           result="$RUNNER_TEMP/curseforge-response.json"
           # Do not retry a POST: a timed-out request may already have created a file.
           if ! status="$(printf 'X-Api-Token: %s\n' "$CURSEFORGE_API_TOKEN" | curl --silent --show-error \
             --connect-timeout 15 --max-time 120 \
             --header @- --output "$result" --write-out '%{http_code}' \
-            --form "metadata=<$RUNNER_TEMP/curseforge-metadata.json" \
+            --form "metadata=<$upload_metadata" \
             --form "file=@${packages[0]};type=application/zip" \
             https://wow.curseforge.com/api/projects/1292114/upload-file)"; then
             echo "::error::CurseForge request failed; check the author dashboard before attempting an upload."
             exit 1
           fi
           if [[ ! "$status" =~ ^2[0-9][0-9]$ ]]; then
-            echo "::error::CurseForge rejected the upload (HTTP $status). Check the author dashboard before retrying."
+            # Report a fixed hint, never a raw server body or credential.
+            hint="$(jq -r '
+              [.errorMessage?, .message?, .error?, .errors?] | map(select(. != null) | tostring)
+              | join(" ") | ascii_downcase
+              | if test("already exists|already uploaded|duplicate") then "Possible duplicate release."
+                elif test("game.?versions?|version ids?") then "Check the selected game version."
+                elif test("relation|dependency|dependencies") then "Check the required addon dependency."
+                elif test("api.?token|unauthorized|permission|access denied|forbidden") then "Check the author token and project permissions."
+                elif test("archive|zip|invalid file") then "Check the ZIP and package structure."
+                else "No recognized rejection reason returned." end
+            ' "$result" 2>/dev/null || true)"
+            echo "::error::CurseForge rejected the upload (HTTP $status). ${hint:-No recognized rejection reason returned.} Check the author dashboard before retrying."
             exit 1
           fi
           if ! id="$(jq -er '.id | select(type == "number" and . > 0 and . == floor)' "$result")"; then
