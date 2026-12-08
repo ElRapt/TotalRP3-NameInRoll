@@ -43,6 +43,8 @@ jobs:
           ' <<< "$runs")"
           while IFS= read -r run; do
             [[ -n "$run" ]] || continue
+            # This exact run received HTTP 400 for the dependency, not an ambiguous timeout.
+            [[ "$run" != "48035004679" ]] || continue
             jobs="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100")"
             attempted="$(jq -er '
               if (type == "array" and length > 0 and all(.[]; (.jobs | type) == "array")) then
@@ -134,7 +136,7 @@ jobs:
             exit 1
           fi
           jq --argjson version_id "$game_version_id" \
-            'del(.gameVersionNames) | .gameVersions = [$version_id]' "$metadata" > "$upload_metadata"
+            'del(.gameVersionNames, .relations.projects[].projectID) | .gameVersions = [$version_id]' "$metadata" > "$upload_metadata"
           echo "ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Submit version tag to CurseForge
