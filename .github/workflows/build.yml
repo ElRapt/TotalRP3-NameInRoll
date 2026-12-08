@@ -1,4 +1,5 @@
 name: Test and package
+run-name: ${{ inputs.retry_v014 && 'Retry CurseForge v0.1.4' || github.event.head_commit.message || github.event.pull_request.title || github.ref_name }}
 
 on:
   pull_request:
@@ -6,18 +7,66 @@ on:
     branches: [main]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      retry_v014:
+        description: "Retry v0.1.4 only if CurseForge Authors has no pending or published v0.1.4"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: ${{ (inputs.retry_v014 || github.ref == 'refs/tags/v0.1.4') && 'name-in-roll-curseforge-v0.1.4' || format('name-in-roll-build-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Check v0.1.4 retry eligibility
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.retry_v014 }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "$GITHUB_REPOSITORY" != "ElRapt/TotalRP3-NameInRoll" || "$GITHUB_REF" != "refs/heads/main" || "$GITHUB_RUN_ATTEMPT" != "1" ]]; then
+            echo "::error::Start a new v0.1.4 retry from main in the source repository."
+            exit 1
+          fi
+          runs="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/runs?event=workflow_dispatch&branch=main&per_page=100")"
+          prior="$(jq -er --argjson current "$GITHUB_RUN_ID" '
+            if (type == "array" and length > 0 and all(.[]; (.workflow_runs | type) == "array")) then
+              [.[] | .workflow_runs[] | select(.display_title == "Retry CurseForge v0.1.4" and .id != $current) | .id]
+              | unique | map(tostring) | join("\n")
+            else error("Invalid workflow history") end
+          ' <<< "$runs")"
+          while IFS= read -r run; do
+            [[ -n "$run" ]] || continue
+            jobs="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?filter=all&per_page=100")"
+            attempted="$(jq -er '
+              if (type == "array" and length > 0 and all(.[]; (.jobs | type) == "array")) then
+                any(.[] | .jobs[] | .steps[]?; .name == "Submit version tag to CurseForge" and .status != "queued" and (.conclusion != "skipped")) | tostring
+              else error("Invalid job history") end
+            ' <<< "$jobs")"
+            if [[ "$attempted" == "true" ]]; then
+              echo "::error::A v0.1.4 retry already reached the upload step. Check CurseForge Authors before taking further action."
+              exit 1
+            fi
+          done <<< "$prior"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+          ref: ${{ inputs.retry_v014 && 'refs/tags/v0.1.4' || github.ref }}
+          fetch-depth: ${{ (github.ref_type == 'tag' || inputs.retry_v014) && '0' || '1' }}
+      - name: Verify the original v0.1.4 tag
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.retry_v014 }}
+        run: |
+          expected=3d66c2bd41f272543d8e6f5af127cee84102eba7
+          if [[ "$(git rev-parse HEAD)" != "$expected" || "$(git rev-parse 'refs/tags/v0.1.4^{commit}')" != "$expected" ]]; then
+            echo "::error::v0.1.4 no longer points to the original release commit."
+            exit 1
+          fi
       - name: Install Lua 5.1
         run: sudo apt-get update && sudo apt-get install -y lua5.1
       - name: Check Lua syntax
@@ -27,19 +76,26 @@ jobs:
       - name: Build and verify ZIP
         run: bash scripts/package.sh
       - name: Validate CurseForge metadata (no upload)
+        env:
+          RETRY_V014: ${{ inputs.retry_v014 }}
         run: |
           shopt -s nullglob
           packages=(dist/*.zip)
           [[ ${#packages[@]} -eq 1 ]]
-          python3 scripts/curseforge_metadata.py "${packages[0]}" > "$RUNNER_TEMP/curseforge-metadata.json"
+          if [[ "$RETRY_V014" == "true" ]]; then
+            GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v0.1.4 python3 scripts/curseforge_metadata.py "${packages[0]}" > "$RUNNER_TEMP/curseforge-metadata.json"
+          else
+            python3 scripts/curseforge_metadata.py "${packages[0]}" > "$RUNNER_TEMP/curseforge-metadata.json"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: TotalRP3-NameInRoll
           path: dist/*.zip
           if-no-files-found: error
 
-      - name: Submit version tag to CurseForge
-        if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted && github.repository == 'ElRapt/TotalRP3-NameInRoll'
+      - name: Prepare CurseForge upload
+        id: prepare_curseforge
+        if: ${{ (github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && !github.event.deleted || (github.event_name == 'workflow_dispatch' && inputs.retry_v014 && github.ref == 'refs/heads/main')) && github.repository == 'ElRapt/TotalRP3-NameInRoll' }}
         env:
           CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
         run: |
@@ -58,19 +114,62 @@ jobs:
           shopt -s nullglob
           packages=(dist/*.zip)
           [[ ${#packages[@]} -eq 1 ]]
+          metadata="$RUNNER_TEMP/curseforge-metadata.json"
+          versions="$RUNNER_TEMP/curseforge-wow-versions.json"
+          upload_metadata="$RUNNER_TEMP/curseforge-upload-metadata.json"
+          game_version="$(jq -er '.gameVersionNames[0] | select(type == "string" and test("^[0-9]+[.][0-9]+[.][0-9]+$"))' "$metadata")"
+          # Resolve the exact packaged Retail version; never silently upload for an older patch.
+          if ! printf 'X-Api-Token: %s\n' "$CURSEFORGE_API_TOKEN" | curl --silent --show-error --fail \
+            --connect-timeout 15 --max-time 30 --header @- --output "$versions" \
+            https://wow.curseforge.com/api/game/wow/versions; then
+            echo "::error::Could not fetch the CurseForge WoW version catalog. No file was submitted."
+            exit 1
+          fi
+          if ! game_version_id="$(jq -er --arg version "$game_version" '
+            [.[] | select(.name == $version and .gameVersionTypeID == 517) | .id
+             | select(type == "number" and . > 0 and . == floor)]
+            | unique | select(length == 1) | .[0]
+          ' "$versions")"; then
+            echo "::error::No unique CurseForge Retail version ID for $game_version. No file was submitted."
+            exit 1
+          fi
+          jq --argjson version_id "$game_version_id" \
+            'del(.gameVersionNames) | .gameVersions = [$version_id]' "$metadata" > "$upload_metadata"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+
+      - name: Submit version tag to CurseForge
+        if: ${{ steps.prepare_curseforge.outputs.ready == 'true' }}
+        env:
+          CURSEFORGE_API_TOKEN: ${{ secrets.CURSEFORGE_API_TOKEN }}
+        run: |
+          shopt -s nullglob
+          packages=(dist/*.zip)
+          [[ ${#packages[@]} -eq 1 ]]
+          upload_metadata="$RUNNER_TEMP/curseforge-upload-metadata.json"
           result="$RUNNER_TEMP/curseforge-response.json"
           # Do not retry a POST: a timed-out request may already have created a file.
           if ! status="$(printf 'X-Api-Token: %s\n' "$CURSEFORGE_API_TOKEN" | curl --silent --show-error \
             --connect-timeout 15 --max-time 120 \
             --header @- --output "$result" --write-out '%{http_code}' \
-            --form "metadata=<$RUNNER_TEMP/curseforge-metadata.json" \
+            --form "metadata=<$upload_metadata" \
             --form "file=@${packages[0]};type=application/zip" \
             https://wow.curseforge.com/api/projects/1292114/upload-file)"; then
             echo "::error::CurseForge request failed; check the author dashboard before attempting an upload."
             exit 1
           fi
           if [[ ! "$status" =~ ^2[0-9][0-9]$ ]]; then
-            echo "::error::CurseForge rejected the upload (HTTP $status). Check the author dashboard before retrying."
+            # Report a fixed hint, never a raw server body or credential.
+            hint="$(jq -r '
+              [.errorMessage?, .message?, .error?, .errors?] | map(select(. != null) | tostring)
+              | join(" ") | ascii_downcase
+              | if test("already exists|already uploaded|duplicate") then "Possible duplicate release."
+                elif test("game.?versions?|version ids?") then "Check the selected game version."
+                elif test("relation|dependency|dependencies") then "Check the required addon dependency."
+                elif test("api.?token|unauthorized|permission|access denied|forbidden") then "Check the author token and project permissions."
+                elif test("archive|zip|invalid file") then "Check the ZIP and package structure."
+                else "No recognized rejection reason returned." end
+            ' "$result" 2>/dev/null || true)"
+            echo "::error::CurseForge rejected the upload (HTTP $status). ${hint:-No recognized rejection reason returned.} Check the author dashboard before retrying."
             exit 1
           fi
           if ! id="$(jq -er '.id | select(type == "number" and . > 0 and . == floor)' "$result")"; then

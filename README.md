@@ -48,9 +48,18 @@ version declared in the TOC.
 The tag build runs the regular tests, packages the ZIP, and submits that exact
 file to CurseForge with the Retail version from the TOC and Total RP 3 as a
 required dependency. A successful upload is a submission, not confirmation that
-CurseForge review is complete. Pull requests, branch pushes and manual runs
-never publish. Existing-tag updates do not publish either. Without the secret the tag run still produces a ZIP but skips
-publishing. An Actions rerun also skips publishing to avoid duplicates. If a
-submission fails or times out, check CurseForge Authors before uploading the
-artifact manually; do not delete and recreate a tag to retry.
+CurseForge review is complete. Pull requests, branch pushes and ordinary manual runs
+do not publish. Existing-tag updates and Actions reruns do not publish either.
+Without the secret, a tag run still produces a ZIP but skips publishing.
 
+### Retry the original v0.1.4 submission
+
+If CurseForge Authors has no pending or published v0.1.4, open
+[Actions → Test and package](https://github.com/ElRapt/TotalRP3-NameInRoll/actions/workflows/build.yml),
+choose **Run workflow** on `main`, and enable `retry_v014`. Or use GitHub CLI:
+
+    gh workflow run build.yml --repo ElRapt/TotalRP3-NameInRoll --ref main -f retry_v014=true
+
+This uses the original v0.1.4 tag and its changelog without moving the tag.
+Once a recovery run reaches the upload step, another recovery run is blocked
+to avoid duplicate submissions. If the result is unclear, check CurseForge Authors.
