@@ -52,7 +52,7 @@ def metadata_for(package):
         "gameVersionNames": [game_version],
         "releaseType": "release",
         "relations": {
-            "projects": [{"slug": "total-rp-3", "projectID": "75973", "type": "requiredDependency"}]
+            "projects": [{"slug": "total-rp-3", "type": "requiredDependency"}]
         },
     }
 
